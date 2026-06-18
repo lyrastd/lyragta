@@ -45,6 +45,31 @@ function getGeminiClient(customKey) {
     }
   });
 }
+async function generateContentWithFallback(ai, params) {
+  const primaryModel = params.model;
+  try {
+    return await ai.models.generateContent(params);
+  } catch (error) {
+    const errorStr = typeof error === "object" ? JSON.stringify(error) : String(error);
+    const isServiceUnavailable = errorStr.includes("503") || errorStr.toLowerCase().includes("unavailable") || errorStr.toLowerCase().includes("high demand") || errorStr.toLowerCase().includes("spikes in demand") || errorStr.toLowerCase().includes("quota") || errorStr.toLowerCase().includes("limit");
+    if (isServiceUnavailable && primaryModel !== "gemini-flash-latest") {
+      console.warn(`[Gemini Fallback] Modelo ${primaryModel} indispon\xEDvel (Erro 503/Demanda). Tentando fallback resiliente com gemini-flash-latest...`);
+      try {
+        return await ai.models.generateContent({
+          ...params,
+          model: "gemini-flash-latest"
+        });
+      } catch (fallbackError) {
+        console.warn(`[Gemini Fallback] Fallback para gemini-flash-latest tamb\xE9m falhou. Tentando gemini-3.1-flash-lite como \xFAltima alternativa...`);
+        return await ai.models.generateContent({
+          ...params,
+          model: "gemini-3.1-flash-lite"
+        });
+      }
+    }
+    throw error;
+  }
+}
 var CURATED_APPS = [
   {
     id: "curated-pomodoro",
@@ -1095,7 +1120,7 @@ app.post("/api/search", async (req, res) => {
           Retorne a lista de IDs em ordem de proximidade sem alterar o conte\xFAdo. Se nenhum for diretamente pr\xF3ximo, tente as melhores escolhas.
           Retorne a ordem perfeita em formato JSON contendo uma matriz ordenada de strings com as IDs. Exemplo: {"order": ["gh-123", "gh-456"]}
         `;
-        const response = await ai.models.generateContent({
+        const response = await generateContentWithFallback(ai, {
           model: "gemini-3.5-flash",
           contents: enrichmentPrompt,
           config: {
@@ -1122,7 +1147,7 @@ app.post("/api/search", async (req, res) => {
           });
         }
       } catch (gemError) {
-        console.warn("Sem enriquecimento inteligente ou erro no Gemini durante filtros:", gemError.message);
+        console.log("Aviso: Filtro inteligente desativado temporariamente. Mantendo ordem natural.");
       }
     }
     if (results.length === 0) {
@@ -1194,7 +1219,7 @@ app.post("/api/search", async (req, res) => {
             results = CURATED_APPS;
           }
         } catch (genErr) {
-          console.warn("Falha ao gerar cartas de IA din\xE2micas:", genErr.message);
+          console.log("Aviso: Falha na geracao dinamica de cartas com IA, usando a lista curada padrao como alternativa.");
           results = CURATED_APPS;
         }
       }
@@ -1728,7 +1753,7 @@ O HTML DEVE SEMPRE importar o Tailwind CSS CDN em sua tag <head> para que o desi
     const parsedResponse = JSON.parse(response.text || "{}");
     return res.json({ files: parsedResponse });
   } catch (err) {
-    console.error("Erro ao gerar c\xF3digos iniciais via Gemini:", err);
+    console.log("Aviso: Falha ao gerar codigos bases via Gemini, usando template estatico alternativo.");
     return res.json({
       files: {
         html: `<!DOCTYPE html>
@@ -1924,8 +1949,11 @@ ${f.content}`;
       });
     }
   } catch (err) {
-    console.error("Erro no ChatIDE de Refinamento:", err);
-    return res.status(500).json({ error: err.message });
+    console.log("Aviso: Falha de processamento no ChatIDE de Refinamento.");
+    const rawMsg = err && err.message ? String(err.message) : "";
+    const isServiceUnavailable = rawMsg.includes("503") || rawMsg.includes("demand") || rawMsg.includes("UNAVAILABLE");
+    const friendlyMsg = isServiceUnavailable ? "O modelo de IA do Gemini est\xE1 temporariamente sob alt\xEDssima demanda ou indispon\xEDvel devido a picos de tr\xE1fego. Por favor, tente novamente em alguns instantes." : "N\xE3o foi poss\xEDvel realizar o refinamento das intera\xE7\xF5es com IA agora. Por favor, revise o c\xF3digo ou tente novamente.";
+    return res.status(500).json({ error: friendlyMsg });
   }
 });
 app.post("/api/validate-key", async (req, res) => {
